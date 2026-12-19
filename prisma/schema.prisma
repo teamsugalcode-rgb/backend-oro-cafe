@@ -1,0 +1,503 @@
+// ORO Cafe Kitchen - Prisma Schema
+// PostgreSQL (Supabase) database
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // pooled (pgbouncer, port 6543) - used at runtime
+  directUrl = env("DIRECT_URL") // direct/session (port 5432) - used by migrate / db push
+}
+
+// ============================================================
+// SECURITY
+// ============================================================
+
+model User {
+  id           String   @id @default(uuid())
+  username     String   @unique
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  fullName     String   @map("full_name")
+  isActive     Boolean  @default(true) @map("is_active")
+  refreshToken String?  @map("refresh_token")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  userRoles      UserRole[]
+  stockMovements StockMovement[] @relation("StockMovementCreatedBy")
+  orders         Order[]         @relation("OrderCreatedBy")
+  payments       Payment[]       @relation("PaymentReceivedBy")
+  stockCounts    StockCount[]    @relation("StockCountCreatedBy")
+  auditLogs      AuditLog[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  code        String   @unique // e.g. "menu.manage"
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String @id @default(uuid())
+  roleId       String @map("role_id")
+  permissionId String @map("permission_id")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id     String @id @default(uuid())
+  userId String @map("user_id")
+  roleId String @map("role_id")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId])
+  @@map("user_roles")
+}
+
+// ============================================================
+// INVENTORY - stock items (ingredients, packaging, retail goods)
+// ============================================================
+
+enum StockCategory {
+  COFFEE
+  DAIRY
+  SYRUPS
+  PREP
+  PACKAGING
+  PASTRIES
+  RETAIL
+  OTHER
+}
+
+model StockItem {
+  id           String        @id @default(uuid())
+  name         String        @unique
+  category     StockCategory
+  unit         String // usage unit: g, ml, pc
+  onHand       Decimal       @default(0) @map("on_hand") @db.Decimal(16, 3)
+  reorderLevel Decimal       @default(0) @map("reorder_level") @db.Decimal(16, 3)
+  avgCost      Decimal       @default(0) @map("avg_cost") @db.Decimal(14, 4) // per usage unit, weighted average
+  countDaily   Boolean       @default(false) @map("count_daily") // included in the daily closing count
+  expiresAt    DateTime?     @map("expires_at")
+  isActive     Boolean       @default(true) @map("is_active")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  movements        StockMovement[]
+  recipeLines      RecipeLine[]
+  directMenuItems  MenuItem[]          @relation("DirectStockItem")
+  modifierRules    ModifierStockRule[] @relation("RuleStockItem")
+  swapFromRules    ModifierStockRule[] @relation("RuleSwapFrom")
+  stockCountLines  StockCountLine[]
+
+  @@map("stock_items")
+}
+
+enum MovementType {
+  RECEIVE // stock delivered
+  SALE // consumed by an order
+  VOID_RETURN // order voided after it was fired
+  WASTE // spoiled / spilled / expired
+  COUNT_ADJUSTMENT // posted stock count variance (signed)
+  ADJUSTMENT // manual correction (signed)
+}
+
+// Single ledger table - source of truth for every stock change
+model StockMovement {
+  id            String       @id @default(uuid())
+  stockItemId   String       @map("stock_item_id")
+  movementType  MovementType @map("movement_type")
+  quantity      Decimal      @db.Decimal(16, 3) // signed, in the item's usage unit
+  unitCost      Decimal?     @map("unit_cost") @db.Decimal(14, 4)
+  referenceType String?      @map("reference_type") // ORDER | STOCK_COUNT | MANUAL
+  referenceId   String?      @map("reference_id")
+  remarks       String?
+  createdById   String?      @map("created_by")
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  stockItem StockItem @relation(fields: [stockItemId], references: [id])
+  createdBy User?     @relation("StockMovementCreatedBy", fields: [createdById], references: [id])
+
+  @@index([stockItemId])
+  @@index([movementType, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("stock_movements")
+}
+
+enum StockCountType {
+  DAILY
+  FULL
+}
+
+enum StockCountStatus {
+  DRAFT
+  POSTED
+}
+
+model StockCount {
+  id          String           @id @default(uuid())
+  type        StockCountType
+  status      StockCountStatus @default(DRAFT)
+  notes       String?
+  createdById String?          @map("created_by")
+  createdAt   DateTime         @default(now()) @map("created_at")
+  postedAt    DateTime?        @map("posted_at")
+
+  createdBy User?            @relation("StockCountCreatedBy", fields: [createdById], references: [id])
+  lines     StockCountLine[]
+
+  @@map("stock_counts")
+}
+
+model StockCountLine {
+  id           String   @id @default(uuid())
+  stockCountId String   @map("stock_count_id")
+  stockItemId  String   @map("stock_item_id")
+  expected     Decimal  @db.Decimal(16, 3) // snapshot of on-hand when the count started
+  counted      Decimal? @db.Decimal(16, 3)
+  unitCost     Decimal  @map("unit_cost") @db.Decimal(14, 4)
+
+  stockCount StockCount @relation(fields: [stockCountId], references: [id], onDelete: Cascade)
+  stockItem  StockItem  @relation(fields: [stockItemId], references: [id])
+
+  @@unique([stockCountId, stockItemId])
+  @@map("stock_count_lines")
+}
+
+// ============================================================
+// MENU
+// ============================================================
+
+model MenuCategory {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  items MenuItem[]
+
+  @@map("menu_categories")
+}
+
+enum StockTracking {
+  RECIPE // deduct ingredients from the recipe (+ modifier rules)
+  DIRECT // deduct 1 unit of a stock item per sale (pastries, bottled drinks)
+  NONE
+}
+
+model MenuItem {
+  id                String        @id @default(uuid())
+  name              String
+  description       String?
+  categoryId        String        @map("category_id")
+  basePrice         Decimal       @map("base_price") @db.Decimal(14, 2)
+  stockTracking     StockTracking @default(RECIPE) @map("stock_tracking")
+  directStockItemId String?       @map("direct_stock_item_id")
+  needsBar          Boolean       @default(true) @map("needs_bar") // false: grab & go, skips the barista queue
+  isAvailable       Boolean       @default(true) @map("is_available")
+  isActive          Boolean       @default(true) @map("is_active")
+  sortOrder         Int           @default(0) @map("sort_order")
+  imageUrl          String?       @map("image_url") // menu photo (Supabase Storage public URL)
+  recipeImageUrl    String?       @map("recipe_image_url") // recipe / preparation photo, staff only
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  category        MenuCategory            @relation(fields: [categoryId], references: [id])
+  directStockItem StockItem?              @relation("DirectStockItem", fields: [directStockItemId], references: [id])
+  recipeLines     RecipeLine[]
+  modifierGroups  MenuItemModifierGroup[]
+  orderItems      OrderItem[]
+
+  @@map("menu_items")
+}
+
+model RecipeLine {
+  id          String  @id @default(uuid())
+  menuItemId  String  @map("menu_item_id")
+  stockItemId String  @map("stock_item_id")
+  quantity    Decimal @db.Decimal(14, 3) // per base serving, in stock item usage unit
+
+  menuItem  MenuItem  @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  stockItem StockItem @relation(fields: [stockItemId], references: [id])
+
+  @@unique([menuItemId, stockItemId])
+  @@map("recipe_lines")
+}
+
+enum SelectionType {
+  SINGLE
+  MULTIPLE
+}
+
+model ModifierGroup {
+  id        String        @id @default(uuid())
+  name      String        @unique // Size, Temperature, Milk, Add-ons, Sugar level
+  selection SelectionType @default(SINGLE)
+  required  Boolean       @default(false)
+  sortOrder Int           @default(0) @map("sort_order")
+
+  modifiers Modifier[]
+  menuItems MenuItemModifierGroup[]
+
+  @@map("modifier_groups")
+}
+
+model Modifier {
+  id         String  @id @default(uuid())
+  groupId    String  @map("group_id")
+  name       String
+  priceDelta Decimal @default(0) @map("price_delta") @db.Decimal(14, 2)
+  isDefault  Boolean @default(false) @map("is_default")
+  sortOrder  Int     @default(0) @map("sort_order")
+  isActive   Boolean @default(true) @map("is_active")
+
+  group      ModifierGroup       @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  stockRules ModifierStockRule[]
+
+  @@unique([groupId, name])
+  @@map("modifiers")
+}
+
+model MenuItemModifierGroup {
+  id              String @id @default(uuid())
+  menuItemId      String @map("menu_item_id")
+  modifierGroupId String @map("modifier_group_id")
+
+  menuItem      MenuItem      @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  modifierGroup ModifierGroup @relation(fields: [modifierGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([menuItemId, modifierGroupId])
+  @@map("menu_item_modifier_groups")
+}
+
+enum ModifierRuleType {
+  DELTA // add (or remove, if negative) quantity of a stock item
+  SWAP // replace the recipe's swapFrom stock item with stockItem, same quantity
+}
+
+// How a modifier changes stock usage. Deltas apply first, swaps last.
+model ModifierStockRule {
+  id              String           @id @default(uuid())
+  modifierId      String           @map("modifier_id")
+  type            ModifierRuleType
+  stockItemId     String           @map("stock_item_id")
+  quantity        Decimal          @default(0) @db.Decimal(14, 3) // DELTA only
+  onlyIfUsed      Boolean          @default(false) @map("only_if_used") // DELTA only: skip unless the recipe already uses the item (16oz: more milk only in milk drinks)
+  swapFromItemId  String?          @map("swap_from_item_id") // SWAP only
+
+  modifier  Modifier   @relation(fields: [modifierId], references: [id], onDelete: Cascade)
+  stockItem StockItem  @relation("RuleStockItem", fields: [stockItemId], references: [id])
+  swapFrom  StockItem? @relation("RuleSwapFrom", fields: [swapFromItemId], references: [id])
+
+  @@map("modifier_stock_rules")
+}
+
+// ============================================================
+// ORDERS
+// ============================================================
+
+enum OrderType {
+  DINE_IN
+  TAKEOUT
+  PICKUP
+  DELIVERY
+}
+
+enum OrderSource {
+  POS
+  KIOSK
+  QR
+  ONLINE // ordered from home on the shop website: pick up or delivery, paid by scan to pay first
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  VOIDED
+}
+
+enum BarStatus {
+  NOT_SENT // held at POS, or kiosk order waiting for payment
+  NEW
+  IN_PROGRESS
+  READY
+  SERVED
+}
+
+enum DiscountType {
+  NONE
+  SENIOR
+  PWD
+  PROMO
+}
+
+model Order {
+  id             String        @id @default(uuid())
+  seq            Int           @unique @default(autoincrement()) // shown as #0142
+  type           OrderType
+  source         OrderSource   @default(POS)
+  tableNo        String?       @map("table_no")
+  customerName   String?       @map("customer_name")
+  customerPhone  String?       @map("customer_phone") // online orders
+  deliveryAddress String?      @map("delivery_address") // online delivery orders
+  deliveryFee    Decimal       @default(0) @map("delivery_fee") @db.Decimal(14, 2) // already in total
+  paymentStatus  PaymentStatus @default(UNPAID) @map("payment_status")
+  barStatus      BarStatus     @default(NOT_SENT) @map("bar_status")
+  subtotal       Decimal       @default(0) @db.Decimal(14, 2) // menu prices
+  discountType   DiscountType  @default(NONE) @map("discount_type")
+  discountAmount Decimal       @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  // VAT is no longer calculated. These three columns only hold values from older orders.
+  vatableSales   Decimal       @default(0) @map("vatable_sales") @db.Decimal(14, 2)
+  vatAmount      Decimal       @default(0) @map("vat_amount") @db.Decimal(14, 2)
+  vatExempt      Decimal       @default(0) @map("vat_exempt") @db.Decimal(14, 2)
+  total          Decimal       @default(0) @db.Decimal(14, 2) // amount due
+  costTotal      Decimal       @default(0) @map("cost_total") @db.Decimal(14, 2) // ingredient cost snapshot
+  notes          String?
+  stockDeducted  Boolean       @default(false) @map("stock_deducted")
+  firedAt        DateTime?     @map("fired_at") // sent to bar
+  startedAt      DateTime?     @map("started_at")
+  readyAt        DateTime?     @map("ready_at")
+  servedAt       DateTime?     @map("served_at")
+  paidAt         DateTime?     @map("paid_at")
+  voidedAt       DateTime?     @map("voided_at")
+  voidReason     String?       @map("void_reason")
+  paymentProofUrl String?      @map("payment_proof_url") // customer's e-wallet screenshot (scan to pay), deleted once served
+  createdById    String?       @map("created_by")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  createdBy User?       @relation("OrderCreatedBy", fields: [createdById], references: [id])
+  items     OrderItem[]
+  payments  Payment[]
+
+  @@index([createdAt])
+  @@index([barStatus])
+  @@index([paymentStatus])
+  @@map("orders")
+}
+
+model OrderItem {
+  id         String   @id @default(uuid())
+  orderId    String   @map("order_id")
+  menuItemId String   @map("menu_item_id")
+  name       String // snapshot
+  quantity   Int
+  unitPrice  Decimal  @map("unit_price") @db.Decimal(14, 2) // base + modifiers
+  lineTotal  Decimal  @map("line_total") @db.Decimal(14, 2)
+  unitCost   Decimal  @default(0) @map("unit_cost") @db.Decimal(14, 4)
+  modifiers  Json     @default("[]") // [{ modifierId, group, name, priceDelta }]
+  notes      String?
+  needsBar   Boolean  @default(true) @map("needs_bar")
+
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id])
+
+  @@map("order_items")
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  GCASH
+  MAYA
+}
+
+model Payment {
+  id           String        @id @default(uuid())
+  orderId      String        @map("order_id")
+  method       PaymentMethod
+  amount       Decimal       @db.Decimal(14, 2) // applied to the order
+  tendered     Decimal       @db.Decimal(14, 2) // cash handed over
+  change       Decimal       @default(0) @db.Decimal(14, 2)
+  reference    String? // card / e-wallet reference no.
+  receivedById String?       @map("received_by")
+  createdAt    DateTime      @default(now()) @map("created_at")
+
+  order      Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  receivedBy User? @relation("PaymentReceivedBy", fields: [receivedById], references: [id])
+
+  @@index([createdAt])
+  @@map("payments")
+}
+
+// ============================================================
+// SYSTEM
+// ============================================================
+
+model Setting {
+  id    String @id @default(uuid())
+  key   String @unique
+  value String
+
+  @@map("settings")
+}
+
+/// A table with its own QR code. The token in the QR is the only way to place a table order,
+/// so a table number typed into the URL (or sent from outside the shop) is not accepted.
+model DiningTable {
+  id        String   @id @default(uuid())
+  label     String   @unique // "1", "2", "Patio 3": printed on the card and saved on orders
+  token     String   @unique // random, in the QR link; rotate to retire printed codes
+  createdAt DateTime @default(now()) @map("created_at")
+  rotatedAt DateTime @default(now()) @map("rotated_at")
+
+  @@map("dining_tables")
+}
+
+/// A tablet paired as the self-order kiosk. Only a SHA-256 hash of its key is stored.
+model KioskDevice {
+  id          String    @id @default(uuid())
+  name        String
+  keyHash     String    @unique @map("key_hash")
+  keyPrefix   String    @map("key_prefix") // first characters, to tell devices apart
+  createdById String?   @map("created_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  lastSeenAt  DateTime? @map("last_seen_at")
+
+  @@map("kiosk_devices")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?  @map("user_id")
+  action     String // e.g. "CREATE", "UPDATE", "VOID", "LOGIN"
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}

@@ -1,0 +1,33 @@
+# Render Blueprint - see https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: jojo-coffee-backend
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm install && npm run prisma:generate && npm run build
+    startCommand: npx prisma db push --skip-generate && npm run start:prod
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: JWT_ACCESS_EXPIRES_IN
+        value: 15m
+      - key: JWT_REFRESH_EXPIRES_IN
+        value: 7d
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: image-bucket
+      - key: PORT
+        value: 4000
