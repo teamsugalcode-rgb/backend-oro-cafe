@@ -12,7 +12,7 @@ The seed step (below) creates this account:
 
 | Field | Value |
 |---|---|
-| Email | `admin@jojocoffee.local` |
+| Email | `admin@orocafe.local` |
 | Username | `admin` |
 | Password | `Admin@12345` |
 

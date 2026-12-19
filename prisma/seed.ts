@@ -292,7 +292,7 @@ async function main() {
   }
 
   // --- Admin user ---
-  const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@jojocoffee.local';
+  const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@orocafe.local';
   const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'Admin@12345';
   const admin = await prisma.user.upsert({
     where: { email: adminEmail },
